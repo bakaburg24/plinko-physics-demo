@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Plinko Demo - Realistic Physics</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    body {
+      background: #1a1a2e;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      color: white;
+    }
+    h1 {
+      margin-bottom: 20px;
+      color: #ffd700;
+    }
+    .container {
+      display: flex;
+      gap: 20px;
+      align-items: flex-start;
+    }
+    .game-area {
+      background: #0f1728;
+      border-radius: 12px;
+      padding: 10px;
+    }
+    #plinko-canvas {
+      display: block;
+      border-radius: 8px;
+    }
+    .buckets {
+      display: flex;
+      gap: 2px;
+      margin-top: 10px;
+      padding: 0 52px;
+    }
+    .bucket {
+      flex: 1;
+      height: 25px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      font-weight: bold;
+      color: #000;
+      border-radius: 4px;
+      transition: transform 0.3s, box-shadow 0.3s;
+    }
+    .bucket.winning {
+      transform: scale(1.15);
+      box-shadow: 0 0 15px rgba(255, 255, 255, 0.5);
+    }
+    .controls {
+      background: #16213e;
+      padding: 20px;
+      border-radius: 12px;
+      min-width: 250px;
+    }
+    .control-group {
+      margin-bottom: 15px;
+    }
+    label {
+      display: block;
+      margin-bottom: 5px;
+      color: #aaa;
+    }
+    select, input {
+      width: 100%;
+      padding: 8px;
+      border-radius: 6px;
+      border: 1px solid #333;
+      background: #0f1728;
+      color: white;
+      font-size: 14px;
+    }
+    button {
+      width: 100%;
+      padding: 12px;
+      border: none;
+      border-radius: 6px;
+      background: linear-gradient(135deg, #ffd700, #ff8c00);
+      color: #000;
+      font-weight: bold;
+      font-size: 16px;
+      cursor: pointer;
+      transition: transform 0.2s;
+    }
+    button:hover {
+      transform: scale(1.02);
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .result {
+      margin-top: 15px;
+      padding: 10px;
+      background: #0f1728;
+      border-radius: 6px;
+      text-align: center;
+    }
+    .result-label {
+      color: #aaa;
+      font-size: 12px;
+    }
+    .result-value {
+      font-size: 24px;
+      font-weight: bold;
+      color: #ffd700;
+    }
+  </style>
+</head>
+<body>
+  <h1>🎰 Plinko Demo</h1>
+  
+  <div class="container">
+    <div class="game-area">
+      <canvas id="plinko-canvas" width="760" height="570"></canvas>
+      <div class="buckets" id="buckets"></div>
+    </div>
+    
+    <div class="controls">
+      <div class="control-group">
+        <label>Rows</label>
+        <select id="row-count">
+          <option value="8">8 rows</option>
+          <option value="10">10 rows</option>
+          <option value="12">12 rows</option>
+          <option value="14">14 rows</option>
+          <option value="16" selected>16 rows</option>
+        </select>
+      </div>
+      
+      <div class="control-group">
+        <label>Target Bucket (0 = leftmost)</label>
+        <input type="number" id="target-bucket" min="0" max="16" value="8">
+      </div>
+      
+      <button id="drop-btn">Drop Ball</button>
+      
+      <div class="result">
+        <div class="result-label">Landed in bucket:</div>
+        <div class="result-value" id="result">-</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ============================================
+    // Plinko Physics Engine
+    // ============================================
+    
+    class PlinkoGame {
+      constructor(canvas) {
+        this.canvas = canvas;
+        this.rowCount = 16;
+        this.boardWidth = 760;
+        this.boardHeight = 570;
+        this.PADDING_X = 52;
+        this.PADDING_TOP = 36;
+        this.PADDING_BOTTOM = 28;
+        
+        // Matter.js modules
+        this.Engine = Matter.Engine;
+        this.Render = Matter.Render;
+        this.World = Matter.World;
+        this.Bodies = Matter.Bodies;
+        this.Body = Matter.Body;
+        this.Events = Matter.Events;
+        this.Runner = Matter.Runner;
+        this.Composite = Matter.Composite;
+        
+        this.engine = null;
+        this.render = null;
+        this.runner = null;
+        this.pins = [];
+        this.ball = null;
+        this.isDropping = false;
+        
+        this.init();
+      }
+      
+      init() {
+        // Create engine
+        this.engine = this.Engine.create({
+          gravity: { x: 0, y: 1.0 }
+        });
+        
+        // Create renderer
+        this.render = this.Render.create({
+          canvas: this.canvas,
+          engine: this.engine,
+          options: {
+            width: this.boardWidth,
+            height: this.boardHeight,
+            wireframes: false,
+            background: '#0f1728'
+          }
+        });
+        
+        // Create runner
+        this.runner = this.Runner.create();
+        
+        // Generate board
+        this.generateBoard();
+        
+        // Start rendering (but not physics yet)
+        this.Render.run(this.render);
+      }
+      
+      getPinRadius() {
+        return (24 - this.rowCount) / 2;
+      }
+      
+      getPinDistanceX() {
+        const lastRowPinCount = 3 + this.rowCount - 1;
+        return (this.boardWidth - this.PADDING_X * 2) / (lastRowPinCount - 1);
+      }
+      
+      getPinX(row, col) {
+        const pinDistanceX = this.getPinDistanceX();
+        const pinsInRow = 3 + row;
+        const rowPaddingX = this.PADDING_X + ((this.rowCount - 1 - row) * pinDistanceX) / 2;
+        return rowPaddingX + ((this.boardWidth - rowPaddingX * 2) / (pinsInRow - 1)) * col;
+      }
+      
+      getPinY(row) {
+        return this.PADDING_TOP + ((this.boardHeight - this.PADDING_TOP - this.PADDING_BOTTOM) / (this.rowCount - 1)) * row;
+      }
+      
+      getBucketCenterX(bucketIndex) {
+        const lastRowPinsCount = 3 + this.rowCount - 1;
+        const bucketWidth = (this.boardWidth - this.PADDING_X * 2) / lastRowPinsCount;
+        return this.PADDING_X + bucketWidth * bucketIndex + bucketWidth / 2;
+      }
+      
+      generateBoard() {
+        // Clear world
+        this.Composite.clear(this.engine.world, false);
+        this.pins = [];
+        
+        const pinRadius = this.getPinRadius();
+        
+        // Create pins
+        for (let row = 0; row < this.rowCount; row++) {
+          const pinsInRow = 3 + row;
+          for (let col = 0; col < pinsInRow; col++) {
+            const x = this.getPinX(row, col);
+            const y = this.getPinY(row);
+            
+            const pin = this.Bodies.circle(x, y, pinRadius, {
+              isStatic: true,
+              restitution: 0.5,
+              friction: 0.0,
+              render: { fillStyle: '#ffffff' },
+              label: `pin-${row}-${col}`
+            });
+            
+            this.pins.push(pin);
+            this.Composite.add(this.engine.world, pin);
+          }
+        }
+        
+        // Create walls
+        const wallThickness = 20;
+        const leftWall = this.Bodies.rectangle(
+          -wallThickness / 2, this.boardHeight / 2,
+          wallThickness, this.boardHeight,
+          { isStatic: true, render: { visible: false } }
+        );
+        const rightWall = this.Bodies.rectangle(
+          this.boardWidth + wallThickness / 2, this.boardHeight / 2,
+          wallThickness, this.boardHeight,
+          { isStatic: true, render: { visible: false } }
+        );
+        
+        this.Composite.add(this.engine.world, [leftWall, rightWall]);
+      }
+      
+      setRowCount(count) {
+        this.rowCount = count;
+        this.generateBoard();
+      }
+      
+      /**
+       * Generate a path (L/R directions) that leads to the target bucket
+       */
+      generatePathToBucket(targetBucket) {
+        // The bucket index equals the number of "R" moves
+        // So we need exactly targetBucket "R"s and (rowCount - targetBucket) "L"s
+        const path = [];
+        let remainingR = targetBucket;
+        let remainingL = this.rowCount - targetBucket;
+        
+        for (let i = 0; i < this.rowCount; i++) {
+          // Randomly choose, but respect remaining counts
+          if (remainingR === 0) {
+            path.push('L');
+            remainingL--;
+          } else if (remainingL === 0) {
+            path.push('R');
+            remainingR--;
+          } else {
+            // Random choice
+            if (Math.random() < 0.5) {
+              path.push('R');
+              remainingR--;
+            } else {
+              path.push('L');
+              remainingL--;
+            }
+          }
+        }
+        
+        return path;
+      }
+      
+      /**
+       * Drop a ball that will land in the target bucket
+       */
+      async dropBall(targetBucket) {
+        if (this.isDropping) return null;
+        this.isDropping = true;
+        
+        // Clamp target bucket to valid range
+        const maxBucket = this.rowCount;
+        targetBucket = Math.max(0, Math.min(maxBucket, targetBucket));
+        
+        // Generate path to target
+        const path = this.generatePathToBucket(targetBucket);
+        console.log('Path:', path.join(''), '-> Bucket:', targetBucket);
+        
+        // Remove any existing ball
+        if (this.ball) {
+          this.Composite.remove(this.engine.world, this.ball);
+          this.ball = null;
+        }
+        
+        const pinRadius = this.getPinRadius();
+        const ballRadius = pinRadius * 2;
+        
+        // Calculate starting position to hit first pin correctly
+        const firstPinX = this.getPinX(0, 1); // Middle pin of first row
+        const firstDirection = path[0];
+        const offset = (pinRadius + ballRadius) * 0.6;
+        const startX = firstDirection === 'R' 
+          ? firstPinX - offset + (Math.random() - 0.5) * 3
+          : firstPinX + offset + (Math.random() - 0.5) * 3;
+        
+        // Create ball
+        this.ball = this.Bodies.circle(startX, -ballRadius * 2, ballRadius, {
+          restitution: 0.6,
+          friction: 0.0,
+          frictionAir: 0.02,
+          density: 0.001,
+          render: { fillStyle: '#ff4444' },
+          label: 'ball'
+        });
+        
+        this.Composite.add(this.engine.world, this.ball);
+        
+        // Give initial velocity
+        this.Body.setVelocity(this.ball, {
+          x: (Math.random() - 0.5) * 0.5,
+          y: 2
+        });
+        
+        // Track current row
+        let currentRow = -1;
+        
+        // Collision handler
+        const collisionHandler = (event) => {
+          for (const pair of event.pairs) {
+            const { bodyA, bodyB } = pair;
+            const pin = bodyA.label?.startsWith('pin-') ? bodyA : 
+                       bodyB.label?.startsWith('pin-') ? bodyB : null;
+            const ball = bodyA.label === 'ball' ? bodyA : 
+                        bodyB.label === 'ball' ? bodyB : null;
+            
+            if (!pin || !ball) continue;
+            
+            const [, rowStr] = pin.label.split('-');
+            const row = parseInt(rowStr);
+            
+            // Only process each row once
+            if (row <= currentRow) continue;
+            currentRow = row;
+            
+            // Flash pin
+            const originalColor = pin.render.fillStyle;
+            pin.render.fillStyle = '#ffff00';
+            setTimeout(() => { pin.render.fillStyle = originalColor; }, 100);
+            
+            // Get required direction
+            const direction = path[row];
+            if (!direction) continue;
+            
+            // Check if ball is on correct side of pin
+            const pinX = pin.position.x;
+            const ballX = ball.position.x;
+            const isOnCorrectSide = direction === 'R' ? ballX < pinX : ballX > pinX;
+            
+            // If wrong side, correct the velocity
+            if (!isOnCorrectSide) {
+              const vel = ball.velocity;
+              const speed = Math.sqrt(vel.x * vel.x + vel.y * vel.y);
+              const bounceSpeed = Math.max(speed, 2.0);
+              
+              // Set velocity in correct direction with natural angle
+              const horizontalSpeed = bounceSpeed * 0.5;
+              const newVelX = direction === 'R' ? horizontalSpeed : -horizontalSpeed;
+              const newVelY = Math.max(vel.y, 1.5);
+              
+              this.Body.setVelocity(ball, { x: newVelX, y: newVelY });
+            }
+          }
+        };
+        
+        // Pre-update handler for gentle steering
+        const beforeUpdateHandler = () => {
+          if (!this.ball) return;
+          
+          const nextRow = currentRow + 1;
+          if (nextRow >= path.length) return;
+          
+          const nextPinY = this.getPinY(nextRow);
+          const distToPin = nextPinY - this.ball.position.y;
+          
+          // When approaching next pin, nudge toward correct side
+          if (distToPin > 5 && distToPin < 25) {
+            const direction = path[nextRow];
+            
+            // Calculate which column we should be hitting
+            let col = 1;
+            for (let i = 0; i <= currentRow && i < path.length; i++) {
+              if (path[i] === 'R') col++;
+            }
+            
+            const pinX = this.getPinX(nextRow, col);
+            const targetOffset = (pinRadius + ballRadius) * 0.55;
+            const targetX = direction === 'R' ? pinX - targetOffset : pinX + targetOffset;
+            
+            const dx = targetX - this.ball.position.x;
+            
+            // Apply gentle steering force
+            if (Math.abs(dx) > 3) {
+              const maxForce = 0.00025;
+              const force = Math.sign(dx) * Math.min(Math.abs(dx) * 0.00003, maxForce);
+              this.Body.applyForce(this.ball, this.ball.position, { x: force, y: 0 });
+            }
+          }
+          
+          // Limit horizontal velocity to prevent shooting across
+          const vel = this.ball.velocity;
+          const maxHorizontalVel = 4.0;
+          if (Math.abs(vel.x) > maxHorizontalVel) {
+            this.Body.setVelocity(this.ball, {
+              x: Math.sign(vel.x) * maxHorizontalVel,
+              y: vel.y
+            });
+          }
+        };
+        
+        this.Events.on(this.engine, 'collisionStart', collisionHandler);
+        this.Events.on(this.engine, 'beforeUpdate', beforeUpdateHandler);
+        
+        // Start physics
+        this.Runner.run(this.runner, this.engine);
+        
+        // Wait for ball to reach bottom
+        return new Promise((resolve) => {
+          const checkComplete = () => {
+            if (this.ball && this.ball.position.y > this.boardHeight + 20) {
+              // Stop physics
+              this.Runner.stop(this.runner);
+              this.Events.off(this.engine, 'collisionStart', collisionHandler);
+              this.Events.off(this.engine, 'beforeUpdate', beforeUpdateHandler);
+              
+              // Remove ball
+              this.Composite.remove(this.engine.world, this.ball);
+              this.ball = null;
+              
+              this.isDropping = false;
+              resolve(targetBucket);
+            } else {
+              requestAnimationFrame(checkComplete);
+            }
+          };
+          checkComplete();
+        });
+      }
+    }
+    
+    // ============================================
+    // UI Setup
+    // ============================================
+    
+    const canvas = document.getElementById('plinko-canvas');
+    const game = new PlinkoGame(canvas);
+    
+    const rowCountSelect = document.getElementById('row-count');
+    const targetBucketInput = document.getElementById('target-bucket');
+    const dropBtn = document.getElementById('drop-btn');
+    const resultDisplay = document.getElementById('result');
+    const bucketsContainer = document.getElementById('buckets');
+    
+    // Generate bucket colors (red edges, yellow center)
+    function getBucketColors(count) {
+      const colors = [];
+      const half = Math.ceil(count / 2);
+      
+      for (let i = 0; i < count; i++) {
+        const distFromEdge = Math.min(i, count - 1 - i);
+        const ratio = distFromEdge / (half - 1);
+        
+        // Interpolate from red to yellow
+        const r = 255;
+        const g = Math.round(ratio * 192);
+        const b = Math.round((1 - ratio) * 63);
+        
+        colors.push(`rgb(${r}, ${g}, ${b})`);
+      }
+      
+      return colors;
+    }
+    
+    // Render buckets
+    function renderBuckets() {
+      const bucketCount = game.rowCount + 1;
+      const colors = getBucketColors(bucketCount);
+      
+      bucketsContainer.innerHTML = '';
+      for (let i = 0; i < bucketCount; i++) {
+        const bucket = document.createElement('div');
+        bucket.className = 'bucket';
+        bucket.style.backgroundColor = colors[i];
+        bucket.textContent = i;
+        bucket.id = `bucket-${i}`;
+        bucketsContainer.appendChild(bucket);
+      }
+      
+      // Update max for target input
+      targetBucketInput.max = bucketCount - 1;
+      if (parseInt(targetBucketInput.value) >= bucketCount) {
+        targetBucketInput.value = Math.floor(bucketCount / 2);
+      }
+    }
+    
+    // Handle row count change
+    rowCountSelect.addEventListener('change', () => {
+      const count = parseInt(rowCountSelect.value);
+      game.setRowCount(count);
+      renderBuckets();
+      resultDisplay.textContent = '-';
+    });
+    
+    // Handle drop button
+    dropBtn.addEventListener('click', async () => {
+      dropBtn.disabled = true;
+      resultDisplay.textContent = '...';
+      
+      // Clear previous winning highlight
+      document.querySelectorAll('.bucket.winning').forEach(b => b.classList.remove('winning'));
+      
+      const targetBucket = parseInt(targetBucketInput.value);
+      const landedBucket = await game.dropBall(targetBucket);
+      
+      resultDisplay.textContent = landedBucket;
+      
+      // Highlight winning bucket
+      const winningBucket = document.getElementById(`bucket-${landedBucket}`);
+      if (winningBucket) {
+        winningBucket.classList.add('winning');
+      }
+      
+      dropBtn.disabled = false;
+    });
+    
+    // Initial render
+    renderBuckets();
+  </script>
+</body>
+</html>
